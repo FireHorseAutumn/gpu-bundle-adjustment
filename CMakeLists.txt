@@ -48,6 +48,25 @@ target_link_libraries(gba INTERFACE
 add_library(gba_bal STATIC src/bal_reader.cpp)
 target_link_libraries(gba_bal PUBLIC gba)
 
+add_library(gba_sparse_schur STATIC src/sparse_schur.cpp)
+target_link_libraries(gba_sparse_schur PUBLIC gba)
+
+# CHOLMOD (SuiteSparse): the sparse Schur factorization engine when
+# present: supernodal LL^T on BLAS, the same engine the Ceres oracle's
+# SPARSE_SCHUR uses. Without it the solve falls back to Eigen's scalar
+# simplicial LDL^T (correct but dense-class work on these camera graphs:
+# measured Cholesky fill is 2-3x matrix nnz, over 60% of dense).
+find_path(SUITESPARSE_INCLUDE_DIR cholmod.h PATH_SUFFIXES suitesparse)
+find_library(CHOLMOD_LIBRARY cholmod)
+if(SUITESPARSE_INCLUDE_DIR AND CHOLMOD_LIBRARY)
+    message(STATUS "CHOLMOD found: sparse Schur uses supernodal LL^T")
+    target_compile_definitions(gba_sparse_schur PUBLIC GBA_HAVE_CHOLMOD)
+    target_include_directories(gba_sparse_schur PUBLIC ${SUITESPARSE_INCLUDE_DIR})
+    target_link_libraries(gba_sparse_schur PUBLIC ${CHOLMOD_LIBRARY})
+else()
+    message(STATUS "CHOLMOD not found: sparse Schur falls back to Eigen simplicial LDL^T")
+endif()
+
 add_executable(bench_ceres benchmarks/bench_ceres.cpp)
 target_link_libraries(bench_ceres PRIVATE gba_bal Ceres::ceres)
 
@@ -58,7 +77,7 @@ add_executable(fp8_residual_probe tools/fp8_residual_probe.cu)
 target_link_libraries(fp8_residual_probe PRIVATE gba_bal)
 
 add_library(gba_lm STATIC src/lm.cu)
-target_link_libraries(gba_lm PUBLIC gba_bal)
+target_link_libraries(gba_lm PUBLIC gba_bal gba_sparse_schur)
 
 add_executable(bench_bal benchmarks/bench_bal.cpp)
 target_link_libraries(bench_bal PRIVATE gba_lm)
@@ -72,8 +91,12 @@ target_link_libraries(test_vs_ceres PRIVATE gba_lm)
 add_executable(test_launch_bounds tests/test_launch_bounds.cpp)
 target_link_libraries(test_launch_bounds PRIVATE gba_lm)
 
+add_executable(test_sparse_schur tests/test_sparse_schur.cpp)
+target_link_libraries(test_sparse_schur PRIVATE gba_sparse_schur)
+
 enable_testing()
 add_test(NAME schur COMMAND test_schur)
 add_test(NAME vs_ceres COMMAND test_vs_ceres
          WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME launch_bounds COMMAND test_launch_bounds)
+add_test(NAME sparse_schur COMMAND test_sparse_schur)

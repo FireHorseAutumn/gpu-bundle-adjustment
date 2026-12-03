@@ -88,17 +88,20 @@ kernel; atomic accumulation into U/V/W blocks; Marquardt diagonal damping
 with Nielsen gain-ratio accept/reject; device anomaly counter for
 non-finite residuals/Jacobians and non-SPD V blocks), `tests/` (batched
 Cholesky vs Eigen; finite-difference Jacobian check; cost/iteration gates
-vs the Ceres oracle; launch-boundary regression at P > 262144),
+vs the Ceres oracle; launch-boundary regression at P > 262144; sparse
+block-CSR assembly and solve vs a dense Eigen reference),
 `benchmarks/bench_bal.cpp` (same JSON schema as bench_ceres).
 
-v1 scope decision: the reduced camera system S is dense (9C x 9C) and
-solved on the host with Eigen LLT: fine at C=16/49. S assembly runs on
-the host with per-thread privatized S copies (shared-S accumulation
-measured ~5x slower from cache-line ping-pong on the 9x9 block RMWs).
-Follow-ups, in order: sparse S (block CSR over the camera graph), S
-assembly on device, cuSOLVER potrf for the factorization. The dense-S
+v1 scope decision, superseded 2026-12-03: the reduced camera system S
+was dense (9C x 9C), solved on the host with Eigen LLT. The dense-S
 path was estimated to break around C~400; measured, it already loses at
-C=257 (scaling table below).
+C=257 (scaling table below). The named follow-up has now landed: sparse
+block CSR over the camera graph (see the rung below), with the dense
+path kept selectable. Remaining follow-ups, in order: S assembly on
+device, cuSOLVER potrf for the factorization. S assembly runs on the
+host with per-thread privatized copies (shared-S accumulation measured
+~5x slower from cache-line ping-pong on the 9x9 block RMWs), dense and
+sparse alike.
 
 ### BAL table: honest win/loss (TODO 8)
 
@@ -129,7 +132,7 @@ GPU wins both. Caveats, honestly:
   vs 2.24): the GPU solver is more consistent because most of its work
   is off the frequency-lottery CPU.
 - Phase breakdown is available via `bench_bal --verbose` (edge-accumulate
-  / damp+Vinv / S assembly / LLT+backsub / trial cost).
+  / damp+Vinv / S assembly / S factor+backsub / trial cost).
 
 ## Scaling table: the win does not survive scale
 
@@ -171,21 +174,93 @@ An earlier scaling attempt ran under machine contention. None of its
 numbers are published. The 16/49-camera table above stands as measured,
 with its powersave caveat.
 
+## Sparse block-CSR Schur (2026-12-03)
+
+The measured fix for the scaling loss above. The reduced camera system S
+lives in block CSR over the camera co-visibility graph: a stored 9x9
+block (r,c), r >= c, per camera pair that co-observes a point, plus every
+diagonal block (an unobserved camera still gets its damped diagonal).
+The structure, the scalar CSC pattern, the symbolic factorization, and
+the per-point assembly schedule are built once per solve. Per trial:
+T_e = W_e V'^-1 and the S/rhs contributions accumulate into per-worker
+privatized block values (same threading idiom as the dense path), the
+damped U diagonal blocks are added, and the scalar lower triangle feeds
+the sparse Cholesky through a precomputed slot map. A non-positive
+pivot or a non-finite step fails the solve and escalates lambda: the
+dense LLT's contract, unchanged. The dense path stays selectable
+(`bench_bal --schur=dense`, `LMOptions::schur`).
+
+The factorization engine is CHOLMOD's supernodal LL^T with AMD (the
+same engine the oracle's SPARSE_SCHUR uses), with Eigen's simplicial
+LDL^T as the configure-time fallback. The engine is not a detail:
+Trafalgar-257 has 8027 9x9 blocks (24% of the dense lower triangle),
+scalar nnz 640935, and its Cholesky fills to 1710630 (64% of dense);
+Dubrovnik-356 has 34157 blocks (54%), scalar nnz 2753901. At that fill
+a scalar simplicial factorization does dense-class work with no BLAS.
+CHOLMOD integration notes: `cc.useGPU` must stay 0 (the stock build's
+GPU offload of the supernodal factorization segfaults on this machine)
+and `xdtype` is `CHOLMOD_REAL + CHOLMOD_DOUBLE` (passing
+`CHOLMOD_DOUBLE` alone allocates a pattern-only matrix; its value array
+is NULL). One run-config knob for the pinned session: the supernodal
+numeric factorization routes its dense kernels through the flexiblas
+default backend, and on this machine the default (the openblas-openmp
+wrapper) is slow at these GEMM sizes regardless of thread count; the
+serial OpenBLAS backend is the fast configuration (`FLEXIBLAS=
+OPENBLAS-SERIAL`, or a flexiblasrc change). Record the backend in the
+run config, the same class of measurement condition as the governor
+pin. No diagnostic timings are published here; the pinned session
+produces the numbers.
+
+Correctness gates, all green:
+
+- `test_sparse_schur`: chain-graph block count exact; assembly and rhs
+  vs a dense Eigen reference (both below the 1e-9 gate); solve vs dense
+  LLT (below the 1e-9 relative gate); repeat assembly bitwise identical;
+  an indefinite system is rejected; an isolated camera keeps its damped
+  diagonal block and gets an exactly-zero step.
+- `test_vs_ceres` runs both paths on both datasets: gates (a)-(d) hold
+  for sparse and dense alike (problem-16: final 18033.9035, 9 iters;
+  ladybug-49: final 13344.269x, 22 iters; CONVERGENCE; zero anomalies),
+  plus a sparse-vs-dense basin agreement gate at 1e-4 relative.
+- The two convicted datasets, sparse vs dense vs the committed
+  2026-11-07 record (final cost / iters / termination; times withheld,
+  this machine is not pinned):
+
+| dataset | solver | final cost | iters | termination |
+|---|---|---|---|---|
+| trafalgar-257 | Ceres oracle (committed) | 96656.05396 | 51 | NO_CONVERGENCE |
+| trafalgar-257 | dense (committed) | 96519.64746 | 50 | MAX_ITERATIONS |
+| trafalgar-257 | dense (today) | 96519.64750 | 50 | MAX_ITERATIONS |
+| trafalgar-257 | sparse (CHOLMOD) | 96519.64749 | 50 | MAX_ITERATIONS |
+| dubrovnik-356 | Ceres oracle (committed) | 493930.96577 | 13 | CONVERGENCE |
+| dubrovnik-356 | dense (committed) | 490690.43066 | 22 | CONVERGENCE |
+| dubrovnik-356 | dense (today) | 490690.43092 | 22 | CONVERGENCE |
+| dubrovnik-356 | sparse (CHOLMOD) | 490690.43048 | 22 | CONVERGENCE |
+
+Same basins (every GPU variant within 9e-10 relative of the committed
+dense record, on both datasets; the Eigen-fallback engine's numbers land
+in the same band), same iteration counts, same termination, and the
+Trafalgar trajectories agree with the dense record to print precision
+over all 50 iterations, accept/reject included. No new timing numbers
+anywhere: the scaling table update waits for a pinned measurement
+session.
+
 ## Layout and build notes
 
 - `include/gba/`: problem definition, edge/camera types (headers)
-- `src/`: Schur kernels (.cu), LM driver, BAL reader
+- `src/`: Schur kernels (.cu), LM driver, sparse Schur, BAL reader
 - `tests/`: correctness vs Ceres on small BAL subsets
 - `benchmarks/`: BAL leaderboard-style table; JSON out
 - `data/`: BAL download script (public datasets)
 
 No sibling repos; everything comes from public sources: CUDA toolkit,
-Eigen, Ceres, BAL. The batched 9x9 Cholesky for the camera blocks lives
-in-repo (`schur.cuh`). If the default g++ is newer than nvcc supports,
-CMake prefers `g++-15` as the CUDA host compiler, falling back to
-`-allow-unsupported-compiler` with `-std=c++20`. If no BLAS dev package
-is installed, CMake points Ceres's FindBLAS at the OpenBLAS runtime
-library directly.
+Eigen, Ceres, BAL, SuiteSparse (optional; the sparse Schur falls back
+to Eigen's simplicial LDL^T without it). The batched 9x9 Cholesky for
+the camera blocks lives in-repo (`schur.cuh`). If the default g++ is
+newer than nvcc supports, CMake prefers `g++-15` as the CUDA host
+compiler, falling back to `-allow-unsupported-compiler` with
+`-std=c++20`. If no BLAS dev package is installed, CMake points Ceres's
+FindBLAS at the OpenBLAS runtime library directly.
 
 ## TODO (in order)
 

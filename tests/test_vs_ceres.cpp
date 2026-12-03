@@ -1,14 +1,17 @@
 // test_vs_ceres — the GPU LM solver against the Ceres SPARSE_SCHUR oracle.
 //
-// Gates (per README TODO 6):
+// Gates (per README TODO 6), run for BOTH reduced-system paths (sparse
+// block CSR and dense LLT):
 //   (a) model correctness: the solver's initial cost matches the reader's
 //       total_squared_error / 2 to 1e-9 relative;
 //   (b) same basin: final cost within 1e-3 relative of the Ceres oracle
 //       (LM trajectories may differ);
 //   (c) speed of convergence: <= 2x the oracle iteration count;
 //   (d) no silent garbage: the device anomaly counter is zero.
-// Plus a finite-difference check of the analytic edge Jacobian (the main
-// theta branch; the theta <= 1e-12 first-order branch is not reachable by
+// Plus a dense-vs-sparse basin agreement check (1e-4 relative, far inside
+// gate (b): both paths solve the same damped normal equations) and a
+// finite-difference check of the analytic edge Jacobian (the main theta
+// branch; the theta <= 1e-12 first-order branch is not reachable by
 // central differences at eps=1e-6 scale and is covered by the cost gates).
 
 #include <cmath>
@@ -73,12 +76,14 @@ void test_jacobian_numeric() {
     }
 }
 
-void run_gate(const std::string& path, double oracle_cost, int oracle_iters,
-              double reader_initial_sse) {
-    std::fprintf(stderr, "== %s ==\n", path.c_str());
+double run_gate(const std::string& path, double oracle_cost, int oracle_iters,
+                double reader_initial_sse, gba::LMOptions::SchurSolver schur) {
+    std::fprintf(stderr, "== %s (%s) ==\n", path.c_str(),
+                 schur == gba::LMOptions::SchurSolver::sparse ? "sparse" : "dense");
     gba::BALProblem prob = gba::load_bal(path);
 
     gba::LMOptions opts;
+    opts.schur = schur;
     gba::LMResult res = gba::solve_bal_gpu(prob, opts);
 
     std::fprintf(stderr,
@@ -96,6 +101,10 @@ void run_gate(const std::string& path, double oracle_cost, int oracle_iters,
     check(res.iterations <= 2 * oracle_iters, "(c) iterations <= 2x oracle");
     check(res.anomalies == 0, "(d) zero device anomalies");
     check(res.termination == "CONVERGENCE", "termination CONVERGENCE");
+    check(res.schur_path ==
+              (schur == gba::LMOptions::SchurSolver::sparse ? "sparse" : "dense"),
+          "schur path is the requested one");
+    return res.final_cost;
 }
 
 }  // namespace
@@ -108,8 +117,23 @@ int main() {
     gba::BALProblem lb = gba::load_bal("data/ladybug/problem-49-7776-pre.txt.bz2");
     double sse_lb = gba::total_squared_error(lb);
 
-    run_gate("data/problem-16-22106-pre.txt.bz2", 18033.90351073163, 7, sse16);
-    run_gate("data/ladybug/problem-49-7776-pre.txt.bz2", 13344.318399544838, 32, sse_lb);
+    const auto sparse = gba::LMOptions::SchurSolver::sparse;
+    const auto dense = gba::LMOptions::SchurSolver::dense;
+    const double f16_sparse =
+        run_gate("data/problem-16-22106-pre.txt.bz2", 18033.90351073163, 7, sse16, sparse);
+    const double f16_dense =
+        run_gate("data/problem-16-22106-pre.txt.bz2", 18033.90351073163, 7, sse16, dense);
+    const double flb_sparse =
+        run_gate("data/ladybug/problem-49-7776-pre.txt.bz2", 13344.318399544838, 32, sse_lb,
+                 sparse);
+    const double flb_dense =
+        run_gate("data/ladybug/problem-49-7776-pre.txt.bz2", 13344.318399544838, 32, sse_lb,
+                 dense);
+
+    check(std::fabs(f16_sparse - f16_dense) <= 1e-4 * f16_dense,
+          "sparse/dense basin agreement (problem-16)");
+    check(std::fabs(flb_sparse - flb_dense) <= 1e-4 * flb_dense,
+          "sparse/dense basin agreement (ladybug-49)");
 
     if (failures > 0) {
         std::fprintf(stderr, "%d gate(s) FAILED\n", failures);

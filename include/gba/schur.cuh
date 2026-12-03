@@ -7,11 +7,13 @@
 // 3x3 SPD inverse. Both fail loudly (return false) on non-SPD input —
 // no silent garbage.
 //
-// v1 solves the dense reduced camera system S on the host with Eigen
-// (C <= 49 in the test datasets). These device routines cover the
-// per-block pieces (V^-1 used by lm.cu; the 9x9 factor/solve exercised by
+// The reduced camera system lives on the host: sparse block CSR +
+// CHOLMOD supernodal LL^T by default (sparse_schur.hpp; Eigen simplicial
+// LDL^T fallback), with the original dense 9C x 9C Eigen LLT path
+// selectable in lm.cu. These device routines cover the per-block pieces
+// (V^-1 used by lm.cu; the 9x9 factor/solve exercised by
 // tests/test_schur.cu) and are the building blocks for a future
-// device-side sparse S.
+// device-side S assembly/solve.
 
 #include <cuda_runtime.h>
 

@@ -5,10 +5,12 @@
 //   bench_bal <problem.txt[.bz2]> [options]
 //     --iterations=N   max LM iterations        (default 50)
 //     --lambda=D       initial damping          (default 1e-3)
+//     --schur=sparse|dense  reduced system path (default sparse)
 //     --json=PATH      also write results as JSON
 //     --verbose        print per-iteration log
 //
-// JSON schema matches bench_ceres (minus "threads", plus "device").
+// JSON schema matches bench_ceres (minus "threads", plus "schur" and
+// "device").
 
 #include <algorithm>
 #include <cmath>
@@ -27,6 +29,7 @@ struct Args {
     std::string file;
     int iterations = 50;
     double lambda = 1e-3;
+    std::string schur = "sparse";
     std::string json;
     bool verbose = false;
 };
@@ -44,7 +47,13 @@ Args parse_args(int argc, char** argv) {
             a.iterations = std::stoi(v);
         else if (std::string v = eat("--lambda="); !v.empty())
             a.lambda = std::stod(v);
-        else if (std::string v = eat("--json="); !v.empty())
+        else if (std::string v = eat("--schur="); !v.empty()) {
+            if (v != "sparse" && v != "dense") {
+                std::fprintf(stderr, "bad --schur: %s\n", v.c_str());
+                std::exit(1);
+            }
+            a.schur = v;
+        } else if (std::string v = eat("--json="); !v.empty())
             a.json = v;
         else if (s.rfind("--", 0) != 0 && a.file.empty())
             a.file = s;
@@ -82,6 +91,8 @@ int main(int argc, char** argv) {
     opts.max_iterations = args.iterations;
     opts.initial_lambda = args.lambda;
     opts.verbose = args.verbose;
+    opts.schur = args.schur == "dense" ? gba::LMOptions::SchurSolver::dense
+                                       : gba::LMOptions::SchurSolver::sparse;
     gba::LMResult res = gba::solve_bal_gpu(bal, opts);
 
     if (std::fabs(res.initial_cost - own_cost) >
@@ -106,6 +117,7 @@ int main(int argc, char** argv) {
                   "{\n"
                   "  \"file\": \"%s\",\n"
                   "  \"solver\": \"gba-gpu-lm\",\n"
+                  "  \"schur\": \"%s\",\n"
                   "  \"loss\": \"none\",\n"
                   "  \"num_cameras\": %d,\n"
                   "  \"num_points\": %d,\n"
@@ -118,9 +130,10 @@ int main(int argc, char** argv) {
                   "  \"termination\": \"%s\",\n"
                   "  \"device\": \"%s\"\n"
                   "}",
-                  args.file.c_str(), bal.num_cameras, bal.num_points, bal.num_observations,
-                  res.initial_cost, res.final_cost, res.iterations, res.total_time_s,
-                  per_iter_s, res.termination.c_str(), prop.name);
+                  args.file.c_str(), res.schur_path.c_str(), bal.num_cameras,
+                  bal.num_points, bal.num_observations, res.initial_cost, res.final_cost,
+                  res.iterations, res.total_time_s, per_iter_s, res.termination.c_str(),
+                  prop.name);
     std::printf("%s\n", json);
 
     if (!args.json.empty()) {

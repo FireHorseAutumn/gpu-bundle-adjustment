@@ -5,16 +5,17 @@
 //      atomically accumulated into per-camera U (9x9), per-point V (3x3),
 //      per-edge W (9x3), rhs b = -J^T r, and the total squared error.
 //   2. per trial: damp + invert V blocks on device (batched 3x3 from
-//      schur.cuh), assemble the dense reduced camera system
-//      S = U - W V^-1 W^T on the host (9C x 9C, Eigen LLT),
-//      back-substitute the point step, evaluate the trial cost on device.
+//      schur.cuh), assemble the reduced camera system S = U - W V^-1 W^T
+//      on the host and solve it (sparse block CSR + sparse Cholesky via
+//      SparseSchur by default; the original dense 9C x 9C Eigen LLT path
+//      remains selectable), back-substitute the point step, evaluate the
+//      trial cost on device.
 //   3. Nielsen gain-ratio accept/reject with Marquardt diagonal damping.
 //
-// v1 deliberately keeps S dense and host-side. That made LLT trivial on
-// the original C <= 49 tests, but larger BAL runs hit the dense assembly
-// and factorization wall. Follow-up: sparse S (block CSR over the camera
-// graph) + device-side solve — the assembly loop below is the exact place
-// to swap it in.
+// The dense path lost to Ceres from C=257 (scaling table, 2026-11-07):
+// assembly + LLT dominated. The sparse path is the measured fix; the
+// named follow-ups that remain are device-side S assembly and cuSOLVER
+// potrf.
 //
 // Anomaly policy: a non-finite residual or Jacobian skips that edge's
 // accumulation (the edge contributes nothing) and increments device
@@ -31,6 +32,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -38,6 +40,7 @@
 
 #include "gba/lm.hpp"
 #include "gba/schur.cuh"
+#include "gba/sparse_schur.hpp"
 
 #define GBA_CUDA_CHECK(call)                                                     \
     do {                                                                         \
@@ -435,22 +438,39 @@ LMResult solve_bal_gpu(BALProblem& prob, const LMOptions& opts) {
 
     std::vector<double> trial_cams = prob.cameras, trial_pts = prob.points;
 
-    Eigen::MatrixXd S(9 * C, 9 * C);
-    Eigen::VectorXd rhs(9 * C), dc(9 * C);
+    Eigen::VectorXd dc(9 * C);
     std::vector<double> dp(3 * P);
-    std::vector<double> Tbuf(27 * E);  // per-edge T_e = W_e V'^-1, 9x3 row-major
-    // Privatized Schur accumulators: each thread accumulates a disjoint set
-    // of points into its own S/rhs copy (hot in its own L2), then a merge
-    // pass sums the copies. Shared-S accumulation measured ~5x slower due
-    // to cross-core cache-line ping-pong on the 9x9 block RMWs.
     const int dim = 9 * C;
-    // Cap privatized copies so the total stays cache-resident (~16 MB);
-    // beyond that, private copies spill L2/L3 and the merge cost dominates.
-    const int max_workers_by_mem =
-        std::max(1, (16 << 20) / std::max(1, dim * dim * 8));
-    const int nworkers = std::max(1, std::min({nthreads, P, max_workers_by_mem}));
-    std::vector<double> S_priv(static_cast<size_t>(nworkers) * dim * dim);
-    std::vector<double> rhs_priv(static_cast<size_t>(nworkers) * dim);
+
+    // Reduced-system workspace, allocated for the selected path only.
+    std::unique_ptr<SparseSchur> sparse_schur;
+    Eigen::MatrixXd S;
+    Eigen::VectorXd rhs;
+    std::vector<double> Tbuf;  // dense: per-edge T_e = W_e V'^-1, 9x3 row-major
+    std::vector<double> S_priv, rhs_priv;
+    int nworkers = 0;  // dense assembly worker count
+    if (opts.schur == LMOptions::SchurSolver::sparse) {
+        sparse_schur = std::make_unique<SparseSchur>(C, P, prob.obs_camera.data(),
+                                                     prob.obs_point.data(), E);
+        if (opts.verbose)
+            std::fprintf(stderr, "  schur: sparse block CSR, %d 9x9 blocks, %d scalar nnz\n",
+                         sparse_schur->num_blocks(), sparse_schur->scalar_nnz());
+    } else {
+        S.resize(dim, dim);
+        rhs.resize(dim);
+        Tbuf.resize(27 * E);
+        // Privatized Schur accumulators: each thread accumulates a disjoint
+        // set of points into its own S/rhs copy (hot in its own L2), then a
+        // merge pass sums the copies. Shared-S accumulation measured ~5x
+        // slower due to cross-core cache-line ping-pong on the 9x9 block
+        // RMWs. Private copies are capped so the total stays cache-resident
+        // (~16 MB); beyond that, copies spill L2/L3 and the merge dominates.
+        const int max_workers_by_mem =
+            std::max(1, (16 << 20) / std::max(1, dim * dim * 8));
+        nworkers = std::max(1, std::min({nthreads, P, max_workers_by_mem}));
+        S_priv.resize(static_cast<size_t>(nworkers) * dim * dim);
+        rhs_priv.resize(static_cast<size_t>(nworkers) * dim);
+    }
 
     bool converged = false, failed = false;
     double rel_decrease = 0.0;
@@ -481,127 +501,140 @@ LMResult solve_bal_gpu(BALProblem& prob, const LMOptions& opts) {
             }
 
             // S = U + lambda*diag(U) on the diagonal blocks, minus
-            // W V'^-1 W^T accumulated per point over edge pairs. Raw pointer
-            // loops: Eigen's small-product path measured ~20x slower here.
-            // Only the lower block triangle is filled (pairs with ce >= cf);
-            // LLT<Lower> reads just that half.
+            // W V'^-1 W^T accumulated per point over edge pairs.
             ta = now();
-            std::memset(S_priv.data(), 0, S_priv.size() * sizeof(double));
-            std::memset(rhs_priv.data(), 0, rhs_priv.size() * sizeof(double));
+            if (sparse_schur) {
+                sparse_schur->assemble(h_U.data(), h_Vinv.data(), h_W.data(),
+                                       h_bc.data(), h_bp.data(), lambda);
+            } else {
+                // Raw pointer loops: Eigen's small-product path measured
+                // ~20x slower here. Only the lower block triangle is filled
+                // (pairs with ce >= cf); LLT<Lower> reads just that half.
+                std::memset(S_priv.data(), 0, S_priv.size() * sizeof(double));
+                std::memset(rhs_priv.data(), 0, rhs_priv.size() * sizeof(double));
 
-            // Phase 1: T_e = W_e V'^-1 for all edges, parallel over ranges.
-            {
-                std::vector<std::thread> pool;
-                const int chunk = (E + nthreads - 1) / nthreads;
-                for (int t = 0; t < nthreads; ++t) {
-                    const int e0 = t * chunk, e1 = std::min(E, e0 + chunk);
-                    pool.emplace_back([&, e0, e1] {
-                        for (int e = e0; e < e1; ++e) {
-                            const double* We = h_W.data() + 27 * e;
-                            const double* Vi = h_Vinv.data() + 9 * prob.obs_point[e];
-                            double* Te = Tbuf.data() + 27 * e;
-                            for (int i = 0; i < 9; ++i) {
-                                const double w0 = We[3 * i], w1 = We[3 * i + 1],
-                                             w2 = We[3 * i + 2];
-                                Te[3 * i] = w0 * Vi[0] + w1 * Vi[3] + w2 * Vi[6];
-                                Te[3 * i + 1] = w0 * Vi[1] + w1 * Vi[4] + w2 * Vi[7];
-                                Te[3 * i + 2] = w0 * Vi[2] + w1 * Vi[5] + w2 * Vi[8];
+                // Phase 1: T_e = W_e V'^-1 for all edges, parallel over ranges.
+                {
+                    std::vector<std::thread> pool;
+                    const int chunk = (E + nthreads - 1) / nthreads;
+                    for (int t = 0; t < nthreads; ++t) {
+                        const int e0 = t * chunk, e1 = std::min(E, e0 + chunk);
+                        pool.emplace_back([&, e0, e1] {
+                            for (int e = e0; e < e1; ++e) {
+                                const double* We = h_W.data() + 27 * e;
+                                const double* Vi = h_Vinv.data() + 9 * prob.obs_point[e];
+                                double* Te = Tbuf.data() + 27 * e;
+                                for (int i = 0; i < 9; ++i) {
+                                    const double w0 = We[3 * i], w1 = We[3 * i + 1],
+                                                 w2 = We[3 * i + 2];
+                                    Te[3 * i] = w0 * Vi[0] + w1 * Vi[3] + w2 * Vi[6];
+                                    Te[3 * i + 1] = w0 * Vi[1] + w1 * Vi[4] + w2 * Vi[7];
+                                    Te[3 * i + 2] = w0 * Vi[2] + w1 * Vi[5] + w2 * Vi[8];
+                                }
                             }
-                        }
-                    });
+                        });
+                    }
+                    for (auto& th : pool) th.join();
                 }
-                for (auto& th : pool) th.join();
-            }
-            // Phase 2: each worker accumulates a strided subset of points
-            // into its private S/rhs copy — no shared writes, no coherence
-            // traffic on the 9x9 block RMWs.
-            {
-                std::vector<std::thread> pool;
-                for (int t = 0; t < nworkers; ++t) {
-                    pool.emplace_back([&, t] {
-                        double* Sp = S_priv.data() + static_cast<size_t>(t) * dim * dim;
-                        double* rp = rhs_priv.data() + static_cast<size_t>(t) * dim;
-                        for (int k = t; k < P; k += nworkers) {
-                            const auto& edges = point_edges[k];
-                            if (edges.empty()) continue;
-                            const double bp0 = h_bp[3 * k], bp1 = h_bp[3 * k + 1],
-                                         bp2 = h_bp[3 * k + 2];
-                            for (int e : edges) {
-                                const int ce = prob.obs_camera[e];
-                                const double* Te = Tbuf.data() + 27 * e;
-                                double* rseg = rp + 9 * ce;
-                                for (int i = 0; i < 9; ++i)
-                                    rseg[i] -= Te[3 * i] * bp0 + Te[3 * i + 1] * bp1 +
-                                               Te[3 * i + 2] * bp2;
-                                for (int f : edges) {
-                                    const int cf = prob.obs_camera[f];
-                                    if (cf > ce) continue;
-                                    const double* Wf = h_W.data() + 27 * f;
-                                    // S(9ce+i, 9cf+j) -= sum_l Te(i,l) Wf(j,l);
-                                    // column-major S: fixed j -> contiguous i.
-                                    for (int j = 0; j < 9; ++j) {
-                                        const double w0 = Wf[3 * j],
-                                                     w1 = Wf[3 * j + 1],
-                                                     w2 = Wf[3 * j + 2];
-                                        double* col =
-                                            Sp + (9 * cf + j) * dim + 9 * ce;
-                                        for (int i = 0; i < 9; ++i)
-                                            col[i] -= Te[3 * i] * w0 +
-                                                      Te[3 * i + 1] * w1 +
-                                                      Te[3 * i + 2] * w2;
+                // Phase 2: each worker accumulates a strided subset of points
+                // into its private S/rhs copy: no shared writes, no coherence
+                // traffic on the 9x9 block RMWs.
+                {
+                    std::vector<std::thread> pool;
+                    for (int t = 0; t < nworkers; ++t) {
+                        pool.emplace_back([&, t] {
+                            double* Sp = S_priv.data() + static_cast<size_t>(t) * dim * dim;
+                            double* rp = rhs_priv.data() + static_cast<size_t>(t) * dim;
+                            for (int k = t; k < P; k += nworkers) {
+                                const auto& edges = point_edges[k];
+                                if (edges.empty()) continue;
+                                const double bp0 = h_bp[3 * k], bp1 = h_bp[3 * k + 1],
+                                             bp2 = h_bp[3 * k + 2];
+                                for (int e : edges) {
+                                    const int ce = prob.obs_camera[e];
+                                    const double* Te = Tbuf.data() + 27 * e;
+                                    double* rseg = rp + 9 * ce;
+                                    for (int i = 0; i < 9; ++i)
+                                        rseg[i] -= Te[3 * i] * bp0 + Te[3 * i + 1] * bp1 +
+                                                   Te[3 * i + 2] * bp2;
+                                    for (int f : edges) {
+                                        const int cf = prob.obs_camera[f];
+                                        if (cf > ce) continue;
+                                        const double* Wf = h_W.data() + 27 * f;
+                                        // S(9ce+i, 9cf+j) -= sum_l Te(i,l) Wf(j,l);
+                                        // column-major S: fixed j -> contiguous i.
+                                        for (int j = 0; j < 9; ++j) {
+                                            const double w0 = Wf[3 * j],
+                                                         w1 = Wf[3 * j + 1],
+                                                         w2 = Wf[3 * j + 2];
+                                            double* col =
+                                                Sp + (9 * cf + j) * dim + 9 * ce;
+                                            for (int i = 0; i < 9; ++i)
+                                                col[i] -= Te[3 * i] * w0 +
+                                                          Te[3 * i + 1] * w1 +
+                                                          Te[3 * i + 2] * w2;
+                                        }
                                     }
                                 }
                             }
-                        }
-                    });
+                        });
+                    }
+                    for (auto& th : pool) th.join();
                 }
-                for (auto& th : pool) th.join();
-            }
-            // Merge: S = sum of private copies + damped U diagonal blocks.
-            {
-                std::vector<std::thread> pool;
-                const int total = dim * dim;
-                const int chunk = (total + nthreads - 1) / nthreads;
-                double* Spriv = S_priv.data();
-                double* Sd = S.data();
-                for (int t = 0; t < nthreads; ++t) {
-                    const int i0 = t * chunk, i1 = std::min(total, i0 + chunk);
-                    pool.emplace_back([&, i0, i1] {
-                        for (int i = i0; i < i1; ++i) {
-                            double s = 0.0;
-                            for (int w = 0; w < nworkers; ++w)
-                                s += Spriv[static_cast<size_t>(w) * total + i];
-                            Sd[i] = s;
-                        }
-                    });
+                // Merge: S = sum of private copies + damped U diagonal blocks.
+                {
+                    std::vector<std::thread> pool;
+                    const int total = dim * dim;
+                    const int chunk = (total + nthreads - 1) / nthreads;
+                    double* Spriv = S_priv.data();
+                    double* Sd = S.data();
+                    for (int t = 0; t < nthreads; ++t) {
+                        const int i0 = t * chunk, i1 = std::min(total, i0 + chunk);
+                        pool.emplace_back([&, i0, i1] {
+                            for (int i = i0; i < i1; ++i) {
+                                double s = 0.0;
+                                for (int w = 0; w < nworkers; ++w)
+                                    s += Spriv[static_cast<size_t>(w) * total + i];
+                                Sd[i] = s;
+                            }
+                        });
+                    }
+                    for (auto& th : pool) th.join();
                 }
-                for (auto& th : pool) th.join();
-            }
-            for (int i = 0; i < dim; ++i) {
-                double s = h_bc[i];
-                for (int w = 0; w < nworkers; ++w) s += rhs_priv[w * dim + i];
-                rhs[i] = s;
-            }
-            for (int c = 0; c < C; ++c) {
-                for (int i = 0; i < 9; ++i) {
-                    double diag = h_U[81 * c + i * 9 + i];
-                    for (int j = 0; j <= i; ++j) {
-                        double v = h_U[81 * c + i * 9 + j];
-                        if (i == j) v += lambda * (diag > 0.0 ? diag : 1e-12);
-                        S(9 * c + i, 9 * c + j) += v;
+                for (int i = 0; i < dim; ++i) {
+                    double s = h_bc[i];
+                    for (int w = 0; w < nworkers; ++w) s += rhs_priv[w * dim + i];
+                    rhs[i] = s;
+                }
+                for (int c = 0; c < C; ++c) {
+                    for (int i = 0; i < 9; ++i) {
+                        double diag = h_U[81 * c + i * 9 + i];
+                        for (int j = 0; j <= i; ++j) {
+                            double v = h_U[81 * c + i * 9 + j];
+                            if (i == j) v += lambda * (diag > 0.0 ? diag : 1e-12);
+                            S(9 * c + i, 9 * c + j) += v;
+                        }
                     }
                 }
             }
 
             t_assembly += std::chrono::duration<double>(now() - ta).count();
             ta = now();
-            Eigen::LLT<Eigen::MatrixXd, Eigen::Lower> llt(S);
-            if (llt.info() != Eigen::Success) {
+            // Non-SPD S (dense LLT failure, or a non-positive LDL^T pivot in
+            // the sparse path): raise damping and retry.
+            bool schur_ok;
+            if (sparse_schur) {
+                schur_ok = sparse_schur->solve(dc.data());
+            } else {
+                Eigen::LLT<Eigen::MatrixXd, Eigen::Lower> llt(S);
+                schur_ok = llt.info() == Eigen::Success;
+                if (schur_ok) dc = llt.solve(rhs);
+            }
+            if (!schur_ok) {
                 lambda *= nu;
                 nu *= 2.0;
                 continue;
             }
-            dc = llt.solve(rhs);
 
             // Point back-substitution: dp = V'^-1 (bp - W^T dc).
             double denom = 0.0;  // delta^T (lambda D delta + b), for the gain ratio
@@ -703,6 +736,7 @@ LMResult solve_bal_gpu(BALProblem& prob, const LMOptions& opts) {
     }
 
     result.final_cost = sse / 2.0;
+    result.schur_path = sparse_schur ? "sparse" : "dense";
     GBA_CUDA_CHECK(cudaMemcpy(h_counters.data(), d.counters,
                               2 * sizeof(unsigned long long), cudaMemcpyDeviceToHost));
     result.anomalies = h_counters[0];
@@ -718,7 +752,7 @@ LMResult solve_bal_gpu(BALProblem& prob, const LMOptions& opts) {
     if (opts.verbose)
         std::fprintf(stderr,
                      "  phases: edge-accumulate %.3fs, damp+Vinv %.3fs, "
-                     "S assembly %.3fs, LLT+backsub %.3fs, trial cost %.3fs\n",
+                     "S assembly %.3fs, S factor+backsub %.3fs, trial cost %.3fs\n",
                      t_accum, t_dampinv, t_assembly, t_solve, t_trial_cost);
     return result;
 }
