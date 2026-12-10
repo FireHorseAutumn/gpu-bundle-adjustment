@@ -1,105 +1,72 @@
 # gpu-bundle-adjustment
 
-GPU bundle adjustment at BAL scale. Per-observation edge kernels compute
-residuals and analytic Jacobians in FP64 and accumulate into U/V/W blocks
-with atomics; camera blocks invert with a batched 9x9 Cholesky written
-in-repo. J is never materialized. The reduced camera system S is sparse
-block CSR over the camera co-visibility graph, assembled on the host and
-factored with CHOLMOD's supernodal LL^T (AMD ordering), the same engine
-the Ceres oracle's SPARSE_SCHUR uses; Eigen's simplicial LDL^T is the
-configure-time fallback. The original dense 9C x 9C Eigen LLT path
-remains selectable (`--schur=dense`).
+Bundle adjustment jointly refines camera poses and 3D points so their projections match image observations. On large photo-collections this means solving millions of residual equations without forming the full Jacobian matrix.
 
-## Status
+This repository implements an FP64 Levenberg-Marquardt solver for BAL datasets. CUDA edge kernels evaluate each observation's residual and analytic Jacobian and accumulate the normal-equation blocks. A batched 9x9 Cholesky handles camera blocks. The reduced camera system uses the camera co-visibility graph, with sparse host assembly and CHOLMOD factorization where available; an Eigen fallback and the original dense path remain selectable.
 
-- Vertical slice complete: BAL reader, Ceres SPARSE_SCHUR oracle, GPU LM
-  solver, benchmark harness, honest win/loss tables.
-- CTest 4/4: batched Cholesky vs Eigen, cost/iteration gates vs the
-  Ceres oracle on both Schur paths, launch-boundary regression at
-  P > 262144, sparse assembly and solve vs a dense Eigen reference.
-- Sparse block-CSR Schur landed 2026-12-03: the measured fix for the
-  dense host-S breakdown below, correctness-gated against the same
-  oracle gates. The scaling tables are the dense path's record and
-  stand until a pinned rerun.
-- FP8/FP4 problem-data storage measured and rejected; fp16 storage
-  survives. Full study in `docs/RUNGS.md`.
+Ceres provides an independent solver reference. Tests also compare the batched Cholesky and sparse reduced-system solve against Eigen.
 
-## Headline numbers
+## The scaling result is a loss, with a useful diagnosis
 
-vs Ceres SPARSE_SCHUR, same machine (RTX 5060 Laptop, FP64 throughout).
-Small problems: interleaved best-of-7, unpinned (powersave governor;
-absolute numbers move ~2x with CPU frequency state). Large problems:
-median of 7 interleaved pairs, governor + platform profile pinned.
+On the recorded dense reduced-system path, Ceres won wall time on both large BAL problems:
 
-| dataset | cameras | Ceres s | gba-gpu-lm s | verdict |
-|---|---:|---:|---:|---|
-| problem-16 | 16 | 1.509 | 0.336 | GPU wins 4.5x (best) |
-| ladybug-49 | 49 | 1.777 | 0.780 | GPU wins 2.3x (best) |
-| trafalgar-257 | 257 | 17.654 | 30.646 | Ceres wins 1.74x (median) |
-| dubrovnik-356 | 356 | 25.782 | 71.735 | Ceres wins 2.78x (median) |
+| Dataset | Cameras | Ceres median | GPU solver median | GPU slowdown |
+|---|--:|--:|--:|--:|
+| Trafalgar-257 | 257 | 17.654 s | 30.646 s | 1.74x |
+| Dubrovnik-356 | 356 | 25.782 s | 71.735 s | 2.78x |
 
-The win is the edge kernel; the loss is host dense-S assembly + LLT,
-60 to 80% of solver time, dominant from C=257. The GPU reaches the lower
-final cost on both large problems: its LM trajectory is better, its host
-linear algebra is slower.
+The GPU solver nevertheless reached a lower final objective on both: `96,519.6475` versus Ceres's `96,656.0529` on Trafalgar, and `490,690.4308` versus `493,930.9658` on Dubrovnik. Its edge computation and optimization trajectory were useful; dense host assembly and factorization consumed 60% to 80% of solver time.
 
-Both tables are the dense path's record (the path measured 2026-11-07).
-The sparse block-CSR path landed 2026-12-03, correctness-gated against
-the same oracle gates; its scaling rerun waits for a pinned measurement
-session.
+The sparse block-CSR reduced-system path landed later and passes the same correctness references. **No sparse-path scaling time is claimed yet.** The table above remains the dense path's measured record, not a proxy for the newer implementation.
 
-## Honest losses
+On two small problems, the dense-path GPU solver had best-of-seven wins of `4.5x` and `2.3x`, but the medians were much closer and CPU-frequency-sensitive. Those small-problem results and all raw timings are documented in [docs/RUNGS.md](docs/RUNGS.md).
 
-- The GPU loses at scale: 1.74x on Trafalgar-257, 2.78x on
-  Dubrovnik-356, medians of 7 pinned pairs. The dense 9C x 9C host path
-  was estimated to break near C~400; measured, it already loses at
-  C=257. (Dense-path record; the sparse block-CSR path is the fix and
-  awaits its pinned rerun.)
-- Every Trafalgar Ceres run hit NO_CONVERGENCE at 51 iterations, cost
-  flat at 96656.0529, reproduced on a quiet machine: solver behavior,
-  not contention.
-- e4m3 problem-data storage lands at 245x the oracle final cost, e5m2
-  at 922x, fp4 e2m1 never converges. fp16 survives at +0.2 to 1.5%.
-- The small-problem table is unpinned; its medians (0.91 vs 2.23 on
-  problem-16, 1.66 vs 2.24 on ladybug-49) are much closer than its
-  bests.
+## Precision is another hard boundary
 
-## Build and test
+Storing BAL problem data in FP8 or FP4 did not survive the recorded experiment:
 
-```sh
+- e4m3 storage reached `245x` the reference final cost on the small test problem.
+- e5m2 reached `922x` that cost.
+- FP4 e2m1 did not converge.
+- FP16 storage survived, with final-cost increases of `0.2%` to `1.5%` on the tested problems.
+
+These were storage-level experiments with FP64/FP32 optimization, not claims about a complete low-precision GPU solver. The residual-error analysis and every case are in [docs/RUNGS.md](docs/RUNGS.md).
+
+## Validation
+
+CTest has four test targets covering:
+
+- Batched 9x9 Cholesky against Eigen.
+- Cost and iteration behavior against Ceres on both reduced-system paths.
+- The launch boundary above 262,144 observations.
+- Sparse block-CSR assembly and solve against a dense Eigen reference.
+
+Every Trafalgar Ceres run stopped at its 51-iteration limit with cost `96,656.0529`; this behavior reproduced on a quiet machine and was not treated as a timing artifact.
+
+## Build and run
+
+Requires CMake, a CUDA toolchain, Eigen3, and Ceres. BAL data are downloaded separately.
+
+```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j
-ctest --test-dir build
+cmake --build build
+ctest --test-dir build --output-on-failure
 ```
 
-No sibling repos; everything comes from public sources: CUDA toolkit,
-Eigen, Ceres, BAL. CMake prefers `g++-15` as the CUDA host compiler when
-the default g++ is too new for nvcc, and points Ceres's FindBLAS at the
-OpenBLAS runtime library when no BLAS dev package is installed.
+Fetch data with `data/fetch_bal.sh` using `smoke`, a dataset name, `all`, or a URL. The benchmark entry points are:
 
-Data: `data/fetch_bal.sh` (`smoke` | dataset names | `all` | URL).
-Benchmarks: `build/bench_ceres` (oracle, JSON out) and `build/bench_bal`
-(same schema; `--verbose` prints the phase breakdown; `--schur=dense`
-selects the original dense reduced-system path). Raw runs land in
-`data/`.
+```bash
+./build/bench_ceres
+./build/bench_bal --verbose
+./build/bench_bal --schur=dense
+```
 
-## Layout
+Raw runs are written under `data/`.
 
-- `include/gba/bal_problem.hpp`: SoA problem definition, Snavely
-  residual.
-- `include/gba/schur.cuh`: batched 9x9 Cholesky factor/solve + 3x3 SPD
-  inverse; non-SPD fails loudly.
-- `include/gba/sparse_schur.hpp`, `src/sparse_schur.cpp`: the sparse
-  reduced camera system: block CSR over the camera co-visibility graph,
-  threaded privatized assembly, sparse Cholesky with AMD ordering.
-- `src/lm.cu`, `include/gba/lm.hpp`: the LM driver: edge kernel,
-  Marquardt damping with Nielsen accept/reject, device anomaly counter.
-- `src/bal_reader.cpp`: BAL .txt/.bz2 reader.
-- `tools/`: `quantize_bal.cu` and `fp8_residual_probe.cu`, the
-  storage-precision study.
-- `tests/`, `benchmarks/`: gates and timing harnesses.
+## Code and evidence
 
-## Deeper reading
-
-- `docs/RUNGS.md`: the full record: the precision experiment, both BAL
-  tables with every caveat, the measured rejections, the fix path.
+- `src/lm.cu`: CUDA edge kernels and Levenberg-Marquardt driver.
+- `include/gba/schur.cuh`: batched small-matrix factorization.
+- `include/gba/sparse_schur.hpp` and `src/sparse_schur.cpp`: sparse reduced camera system.
+- `tools/`: problem-storage precision experiments.
+- [docs/RUNGS.md](docs/RUNGS.md): all timing tables, solver caveats, precision failures, and the sparse-path design record.
