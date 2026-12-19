@@ -245,6 +245,73 @@ over all 50 iterations, accept/reject included. No new timing numbers
 anywhere: the scaling table update waits for a pinned measurement
 session.
 
+## Admitted sparse scaling (2026-12-19)
+
+Source `b167a9f`, CTest 4/4, FP64 throughout. MEAS-B admission passed
+with 90.79 W minimum sustained GPU power and 350.9 GB/s standalone
+triad. AC, the performance governor and platform profile, and TuneD
+`throughput-performance` stayed pinned. Postflight found the GPU idle,
+no browsers or containers, and only the driver's reliability clock-event
+bit.
+
+Both Ceres and the GPU sparse path used `FLEXIBLAS=OPENBLAS-SERIAL`.
+Benchmarks ran on physical cores 0-14, Ceres used 30 threads, and the
+busy-polling input daemon was confined to cpu31. Seven interleaved pairs
+ran per dataset, with arm order alternating by round. Every cell is kept.
+
+Primary sparse GPU versus Ceres:
+
+| dataset | solver | best s | median s | worst s |
+|---|---|--:|--:|--:|
+| Trafalgar-257 | Ceres SPARSE_SCHUR | 9.616 | 9.792 | 12.959 |
+| Trafalgar-257 | GPU sparse block CSR | 8.936 | 9.256 | 11.884 |
+| Dubrovnik-356 | Ceres SPARSE_SCHUR | 20.956 | 21.392 | 23.367 |
+| Dubrovnik-356 | GPU sparse block CSR | 33.030 | 33.967 | 37.323 |
+
+The sparse GPU won all seven Trafalgar pairs. Its median was 5.5% below
+Ceres. Dubrovnik remains a loss in all seven pairs, with GPU/Ceres median
+ratio 1.5878.
+
+A separate seven-pair control per dataset interleaved dense and sparse
+GPU runs, again alternating arm order:
+
+| dataset | solver | best s | median s | worst s |
+|---|---|--:|--:|--:|
+| Trafalgar-257 | GPU dense | 29.334 | 30.347 | 39.244 |
+| Trafalgar-257 | GPU sparse control | 8.514 | 9.414 | 10.735 |
+| Dubrovnik-356 | GPU dense | 64.377 | 67.556 | 71.751 |
+| Dubrovnik-356 | GPU sparse control | 30.578 | 34.207 | 41.709 |
+
+Sparse won every control pair. Dense/sparse median speedups were 3.2237x
+on Trafalgar and 1.9749x on Dubrovnik, or 68.98% and 49.37% lower median
+wall time.
+
+All 56 runs matched the expected iteration counts and termination. Every
+final cost stayed within 1e-6 relative of its recorded basin, and the
+benchmark's device-anomaly gate stayed at zero. The summary generation
+also checked 210 explicit trajectory and path assertions. No result was
+removed as an outlier.
+
+Median phase breakdown:
+
+| dataset and path | edge accumulate s | damp + V inverse s | S assembly s | S factor + backsub s | trial cost s |
+|---|---:|---:|---:|---:|---:|
+| Trafalgar sparse primary | 0.291 | 0.030 | 2.623 | 5.875 | 0.038 |
+| Trafalgar dense control | 0.327 | 0.034 | 4.934 | 25.040 | 0.038 |
+| Dubrovnik sparse primary | 0.628 | 0.056 | 16.529 | 15.137 | 0.084 |
+| Dubrovnik dense control | 0.631 | 0.056 | 29.908 | 36.467 | 0.086 |
+
+At 356 cameras the edge kernels take 0.628 s while host S assembly takes
+16.529 s. Device-side S assembly is justified next. Factorization and
+back-substitution remain another 15.137 s, so cuSOLVER `potrf` stays the
+following experiment.
+
+Local raw JSON and verbose logs are in
+`build/scale-runs-sparse-2026-12-19/`. The committed
+`data/scale_2026-12-19_sparse_summary.json` contains every timing array,
+final-cost array, paired ratio, phase median, binary hash, and admission
+summary.
+
 ## Layout and build notes
 
 - `include/gba/`: problem definition, edge/camera types (headers)

@@ -1,0 +1,445 @@
+{
+  "date": "2026-12-19",
+  "protocol": "MEAS-B",
+  "source_commit": "b167a9fc8de0719c59c429079de55bc9b13215cb",
+  "machine": "Ryzen 9 8940HX + RTX 5060 Laptop (sm_120), CUDA 13.2, driver 620.73.04, kernel 7.3.8, FP64",
+  "admission": {
+    "sustained_watts_minimum": 90.79,
+    "triad_gb_s": 350.9,
+    "ac_connected": true,
+    "tuned_profile": "throughput-performance",
+    "governor": "performance",
+    "platform_profile": "performance",
+    "clocks_event_reasons_observed": [
+      "0x0000000000000400"
+    ],
+    "gpu_idle_before_and_after": true
+  },
+  "config": "FLEXIBLAS=OPENBLAS-SERIAL; 15 physical cores (cpus 0-14,16-30); Ceres threads=30; input daemon confined to cpu31; seven interleaved pairs per dataset; odd rounds Ceres/GPU and even rounds GPU/Ceres; dense control separately interleaved with sparse",
+  "correctness": "CTest 4/4; exact expected iterations and termination in all 56 runs; every final cost within 1e-6 relative of its recorded basin; zero device anomalies",
+  "binaries": {
+    "bench_bal_sha256": "6ee00ba000d2dc7bad44ecce6fcbbf03a63f46457d68d8477b92159346dda85f",
+    "bench_ceres_sha256": "e3d0c64a74f7a54b3626ec6abeb671296578a5f18678ff9fa5c8f762e214e0c4"
+  },
+  "datasets": {
+    "problem-257-65132-pre": {
+      "primary": {
+        "ceres": {
+          "n": 7,
+          "best_s": 9.616088,
+          "median_s": 9.791703,
+          "worst_s": 12.958941,
+          "all_s": [
+            9.688064,
+            12.361531,
+            9.616088,
+            9.791703,
+            9.748136,
+            12.958941,
+            9.813161
+          ],
+          "iterations": [
+            51
+          ],
+          "termination": [
+            "NO_CONVERGENCE"
+          ],
+          "final_costs": [
+            96656.05368455895,
+            96656.0540750544,
+            96656.05374025552,
+            96656.05375678878,
+            96656.05385957367,
+            96656.05425616346,
+            96656.0556109165
+          ],
+          "per_run_files": [
+            "problem-257-65132-pre.ceres.run1.json",
+            "problem-257-65132-pre.ceres.run2.json",
+            "problem-257-65132-pre.ceres.run3.json",
+            "problem-257-65132-pre.ceres.run4.json",
+            "problem-257-65132-pre.ceres.run5.json",
+            "problem-257-65132-pre.ceres.run6.json",
+            "problem-257-65132-pre.ceres.run7.json"
+          ]
+        },
+        "gpu_sparse": {
+          "n": 7,
+          "best_s": 8.93616,
+          "median_s": 9.256224,
+          "worst_s": 11.883772,
+          "all_s": [
+            9.141597,
+            11.106645,
+            9.265837,
+            8.93616,
+            9.119886,
+            11.883772,
+            9.256224
+          ],
+          "iterations": [
+            50
+          ],
+          "termination": [
+            "MAX_ITERATIONS"
+          ],
+          "final_costs": [
+            96519.64743575873,
+            96519.64744841037,
+            96519.64751106399,
+            96519.64743898243,
+            96519.64751917381,
+            96519.64746367396,
+            96519.64749231837
+          ],
+          "per_run_files": [
+            "problem-257-65132-pre.gpu_sparse.run1.json",
+            "problem-257-65132-pre.gpu_sparse.run2.json",
+            "problem-257-65132-pre.gpu_sparse.run3.json",
+            "problem-257-65132-pre.gpu_sparse.run4.json",
+            "problem-257-65132-pre.gpu_sparse.run5.json",
+            "problem-257-65132-pre.gpu_sparse.run6.json",
+            "problem-257-65132-pre.gpu_sparse.run7.json"
+          ]
+        },
+        "gpu_over_ceres_median_ratio": 0.9453129859024523,
+        "gpu_median_reduction_pct": 5.468701409754773,
+        "paired_gpu_over_ceres_ratios": [
+          0.943593787159127,
+          0.8984845809147751,
+          0.9635765604474501,
+          0.9126257199590305,
+          0.9355517813867184,
+          0.9170326495043075,
+          0.9432459123008377
+        ],
+        "gpu_pair_wins": 7
+      },
+      "dense_control": {
+        "gpu_dense": {
+          "n": 7,
+          "best_s": 29.334414,
+          "median_s": 30.347184,
+          "worst_s": 39.243831,
+          "all_s": [
+            30.231249,
+            29.334414,
+            29.448559,
+            39.243831,
+            33.829131,
+            33.987063,
+            30.347184
+          ],
+          "iterations": [
+            50
+          ],
+          "termination": [
+            "MAX_ITERATIONS"
+          ],
+          "final_costs": [
+            96519.64745059752,
+            96519.64751590346,
+            96519.64738238456,
+            96519.64744139281,
+            96519.64744622815,
+            96519.64747794879,
+            96519.64751626583
+          ],
+          "per_run_files": [
+            "problem-257-65132-pre.gpu_dense.run1.json",
+            "problem-257-65132-pre.gpu_dense.run2.json",
+            "problem-257-65132-pre.gpu_dense.run3.json",
+            "problem-257-65132-pre.gpu_dense.run4.json",
+            "problem-257-65132-pre.gpu_dense.run5.json",
+            "problem-257-65132-pre.gpu_dense.run6.json",
+            "problem-257-65132-pre.gpu_dense.run7.json"
+          ]
+        },
+        "gpu_sparse": {
+          "n": 7,
+          "best_s": 8.514407,
+          "median_s": 9.413673,
+          "worst_s": 10.735129,
+          "all_s": [
+            9.715647,
+            9.240543,
+            9.413673,
+            9.575174,
+            10.735129,
+            8.514407,
+            9.38424
+          ],
+          "iterations": [
+            50
+          ],
+          "termination": [
+            "MAX_ITERATIONS"
+          ],
+          "final_costs": [
+            96519.64747006497,
+            96519.64743781672,
+            96519.64746834007,
+            96519.64741220349,
+            96519.64748585003,
+            96519.64741436196,
+            96519.64753145975
+          ],
+          "per_run_files": [
+            "problem-257-65132-pre.gpu_sparse_control.run1.json",
+            "problem-257-65132-pre.gpu_sparse_control.run2.json",
+            "problem-257-65132-pre.gpu_sparse_control.run3.json",
+            "problem-257-65132-pre.gpu_sparse_control.run4.json",
+            "problem-257-65132-pre.gpu_sparse_control.run5.json",
+            "problem-257-65132-pre.gpu_sparse_control.run6.json",
+            "problem-257-65132-pre.gpu_sparse_control.run7.json"
+          ]
+        },
+        "dense_over_sparse_median_speedup": 3.223734667647793,
+        "sparse_median_reduction_pct": 68.98007736071986,
+        "paired_dense_over_sparse_ratios": [
+          3.11160430180306,
+          3.1745335744879926,
+          3.128275116418427,
+          4.098497948966775,
+          3.151255192182599,
+          3.991712282487788,
+          3.23384568169612
+        ]
+      }
+    },
+    "problem-356-226730-pre": {
+      "primary": {
+        "ceres": {
+          "n": 7,
+          "best_s": 20.956181,
+          "median_s": 21.392152,
+          "worst_s": 23.367286,
+          "all_s": [
+            23.367286,
+            20.99687,
+            20.956181,
+            21.346961,
+            21.392152,
+            21.605182,
+            21.51738
+          ],
+          "iterations": [
+            13
+          ],
+          "termination": [
+            "CONVERGENCE"
+          ],
+          "final_costs": [
+            493930.9657721468,
+            493930.9657721657,
+            493930.96577214723,
+            493930.9657721522,
+            493930.9657721347,
+            493930.9657721741,
+            493930.96577216167
+          ],
+          "per_run_files": [
+            "problem-356-226730-pre.ceres.run1.json",
+            "problem-356-226730-pre.ceres.run2.json",
+            "problem-356-226730-pre.ceres.run3.json",
+            "problem-356-226730-pre.ceres.run4.json",
+            "problem-356-226730-pre.ceres.run5.json",
+            "problem-356-226730-pre.ceres.run6.json",
+            "problem-356-226730-pre.ceres.run7.json"
+          ]
+        },
+        "gpu_sparse": {
+          "n": 7,
+          "best_s": 33.029889,
+          "median_s": 33.967213,
+          "worst_s": 37.322623,
+          "all_s": [
+            36.102044,
+            35.628997,
+            33.029889,
+            33.682205,
+            37.322623,
+            33.967213,
+            33.827597
+          ],
+          "iterations": [
+            22
+          ],
+          "termination": [
+            "CONVERGENCE"
+          ],
+          "final_costs": [
+            490690.43096696935,
+            490690.43075504666,
+            490690.43103183573,
+            490690.43094706006,
+            490690.43055079214,
+            490690.43067865656,
+            490690.43081663916
+          ],
+          "per_run_files": [
+            "problem-356-226730-pre.gpu_sparse.run1.json",
+            "problem-356-226730-pre.gpu_sparse.run2.json",
+            "problem-356-226730-pre.gpu_sparse.run3.json",
+            "problem-356-226730-pre.gpu_sparse.run4.json",
+            "problem-356-226730-pre.gpu_sparse.run5.json",
+            "problem-356-226730-pre.gpu_sparse.run6.json",
+            "problem-356-226730-pre.gpu_sparse.run7.json"
+          ]
+        },
+        "gpu_over_ceres_median_ratio": 1.5878352491137873,
+        "gpu_median_reduction_pct": -58.78352491137873,
+        "paired_gpu_over_ceres_ratios": [
+          1.5449823312814333,
+          1.696871819466425,
+          1.5761406622704774,
+          1.577845436640841,
+          1.7446876312397182,
+          1.5721789800243295,
+          1.5721057582289293
+        ],
+        "gpu_pair_wins": 0
+      },
+      "dense_control": {
+        "gpu_dense": {
+          "n": 7,
+          "best_s": 64.376934,
+          "median_s": 67.555956,
+          "worst_s": 71.751007,
+          "all_s": [
+            67.555956,
+            67.889747,
+            67.83589,
+            71.751007,
+            65.423486,
+            64.743867,
+            64.376934
+          ],
+          "iterations": [
+            22
+          ],
+          "termination": [
+            "CONVERGENCE"
+          ],
+          "final_costs": [
+            490690.4307599571,
+            490690.4308036783,
+            490690.4306549219,
+            490690.43050317024,
+            490690.4308515279,
+            490690.4308251033,
+            490690.430764508
+          ],
+          "per_run_files": [
+            "problem-356-226730-pre.gpu_dense.run1.json",
+            "problem-356-226730-pre.gpu_dense.run2.json",
+            "problem-356-226730-pre.gpu_dense.run3.json",
+            "problem-356-226730-pre.gpu_dense.run4.json",
+            "problem-356-226730-pre.gpu_dense.run5.json",
+            "problem-356-226730-pre.gpu_dense.run6.json",
+            "problem-356-226730-pre.gpu_dense.run7.json"
+          ]
+        },
+        "gpu_sparse": {
+          "n": 7,
+          "best_s": 30.577651,
+          "median_s": 34.206924,
+          "worst_s": 41.709269,
+          "all_s": [
+            34.206924,
+            34.473122,
+            35.120842,
+            41.709269,
+            32.76806,
+            30.577651,
+            31.096666
+          ],
+          "iterations": [
+            22
+          ],
+          "termination": [
+            "CONVERGENCE"
+          ],
+          "final_costs": [
+            490690.43094385054,
+            490690.4308100516,
+            490690.43093758455,
+            490690.43078685814,
+            490690.4308332425,
+            490690.43079385767,
+            490690.4307887336
+          ],
+          "per_run_files": [
+            "problem-356-226730-pre.gpu_sparse_control.run1.json",
+            "problem-356-226730-pre.gpu_sparse_control.run2.json",
+            "problem-356-226730-pre.gpu_sparse_control.run3.json",
+            "problem-356-226730-pre.gpu_sparse_control.run4.json",
+            "problem-356-226730-pre.gpu_sparse_control.run5.json",
+            "problem-356-226730-pre.gpu_sparse_control.run6.json",
+            "problem-356-226730-pre.gpu_sparse_control.run7.json"
+          ]
+        },
+        "dense_over_sparse_median_speedup": 1.9749205160920051,
+        "sparse_median_reduction_pct": 49.365050803218594,
+        "paired_dense_over_sparse_ratios": [
+          1.9749205160920051,
+          1.9693530223343279,
+          1.9314995352332385,
+          1.7202652724505914,
+          1.9965626893993724,
+          2.117359080329617,
+          2.0702198107025365
+        ]
+      }
+    }
+  },
+  "phase_medians_s": {
+    "problem-257-65132-pre": {
+      "gpu_sparse": {
+        "edge-accumulate": 0.291,
+        "damp+Vinv": 0.03,
+        "S assembly": 2.623,
+        "S factor+backsub": 5.875,
+        "trial cost": 0.038
+      },
+      "gpu_dense": {
+        "edge-accumulate": 0.327,
+        "damp+Vinv": 0.034,
+        "S assembly": 4.934,
+        "S factor+backsub": 25.04,
+        "trial cost": 0.038
+      },
+      "gpu_sparse_control": {
+        "edge-accumulate": 0.294,
+        "damp+Vinv": 0.03,
+        "S assembly": 2.323,
+        "S factor+backsub": 6.566,
+        "trial cost": 0.039
+      }
+    },
+    "problem-356-226730-pre": {
+      "gpu_sparse": {
+        "edge-accumulate": 0.628,
+        "damp+Vinv": 0.056,
+        "S assembly": 16.529,
+        "S factor+backsub": 15.137,
+        "trial cost": 0.084
+      },
+      "gpu_dense": {
+        "edge-accumulate": 0.631,
+        "damp+Vinv": 0.056,
+        "S assembly": 29.908,
+        "S factor+backsub": 36.467,
+        "trial cost": 0.086
+      },
+      "gpu_sparse_control": {
+        "edge-accumulate": 0.632,
+        "damp+Vinv": 0.056,
+        "S assembly": 16.626,
+        "S factor+backsub": 15.273,
+        "trial cost": 0.085
+      }
+    }
+  },
+  "correctness_checks_passed": "210/210"
+}

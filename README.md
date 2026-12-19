@@ -6,20 +6,29 @@ This repository implements an FP64 Levenberg-Marquardt solver for BAL datasets. 
 
 Ceres provides an independent solver reference. Tests also compare the batched Cholesky and sparse reduced-system solve against Eigen.
 
-## The scaling result is a loss, with a useful diagnosis
+## Sparse Schur wins at 257 cameras and narrows the 356-camera loss
 
-On the recorded dense reduced-system path, Ceres won wall time on both large BAL problems:
+Seven interleaved pairs per dataset under MEAS-B admission produced these primary medians:
 
-| Dataset | Cameras | Ceres median | GPU solver median | GPU slowdown |
-|---|--:|--:|--:|--:|
-| Trafalgar-257 | 257 | 17.654 s | 30.646 s | 1.74x |
-| Dubrovnik-356 | 356 | 25.782 s | 71.735 s | 2.78x |
+| Dataset | Cameras | Ceres median | Sparse GPU median | Result |
+|---|--:|--:|--:|---|
+| Trafalgar-257 | 257 | 9.792 s | 9.256 s | GPU 5.5% faster |
+| Dubrovnik-356 | 356 | 21.392 s | 33.967 s | GPU 1.59x slower |
 
-The GPU solver nevertheless reached a lower final objective on both: `96,519.6475` versus Ceres's `96,656.0529` on Trafalgar, and `490,690.4308` versus `493,930.9658` on Dubrovnik. Its edge computation and optimization trajectory were useful; dense host assembly and factorization consumed 60% to 80% of solver time.
+The sparse GPU won all seven Trafalgar pairs. Dubrovnik remains a loss against Ceres.
 
-The sparse block-CSR reduced-system path landed later and passes the same correctness references. **No sparse-path scaling time is claimed yet.** The table above remains the dense path's measured record, not a proxy for the newer implementation.
+A separate seven-pair control per dataset measured sparse against dense directly:
 
-On two small problems, the dense-path GPU solver had best-of-seven wins of `4.5x` and `2.3x`, but the medians were much closer and CPU-frequency-sensitive. Those small-problem results and all raw timings are documented in [docs/RUNGS.md](docs/RUNGS.md).
+| Dataset | Dense GPU median | Sparse GPU median | Dense/sparse speedup |
+|---|--:|--:|--:|
+| Trafalgar-257 | 30.347 s | 9.414 s | 3.22x |
+| Dubrovnik-356 | 67.556 s | 34.207 s | 1.97x |
+
+The GPU solver reached a lower final objective than Ceres on both: `96,519.6475` versus `96,656.0540` on Trafalgar, and `490,690.4308` versus `493,930.9658` on Dubrovnik. Every run kept the expected iteration count and termination state. CTest passed 4/4.
+
+The remaining 356-camera cost is host work: sparse S assembly took 16.529 s at the median and factorization plus back-substitution took 15.137 s. Device-side S assembly is the next justified implementation step. cuSOLVER `potrf` follows it.
+
+On two small problems, the dense-path GPU solver had best-of-seven wins of `4.5x` and `2.3x`, but the medians were much closer and CPU-frequency-sensitive. Those small-problem results, the full sparse arrays, and all configuration details are documented in [docs/RUNGS.md](docs/RUNGS.md).
 
 ## Precision is another hard boundary
 
